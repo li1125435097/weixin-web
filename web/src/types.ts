@@ -20,6 +20,7 @@ export interface ChatMessage {
   name?: string;
   read?: boolean;
   missing?: boolean;
+  recalled?: boolean;
 }
 
 export interface ConversationSummary {
@@ -36,6 +37,7 @@ export interface ConversationSummary {
   callFrom: 'owner' | 'guest' | null;
   role: 'owner' | 'guest' | null;
   invitePath: string | null;
+  temporary?: boolean;
 }
 
 export interface FriendCard {
@@ -44,6 +46,7 @@ export interface FriendCard {
   nickname: string;
   displayName: string;
   system: boolean;
+  temporary?: boolean;
 }
 
 export interface FriendLookup {

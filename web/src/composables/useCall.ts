@@ -144,9 +144,10 @@ export function useCall(
     saveArchive(archiveUserId, currentId(), messages.value);
   }
 
-  function showHistory(server: ChatMessage[], extras: ChatMessage[] = []): void {
+  function showHistory(server: ChatMessage[], extras: ChatMessage[] = [], hiddenIds: string[] = []): void {
     const id = currentId();
-    const local = visibleMessages(loadArchive(archiveUserId, id), id);
+    const hidden = new Set(hiddenIds);
+    const local = visibleMessages(loadArchive(archiveUserId, id), id).filter((item) => !hidden.has(item.id));
     const merged = mergeArchives(visibleMessages(server, id), local);
     const notes = extras.filter((item) => item.type === 'system' && !merged.some((message) => message.id === item.id));
     messages.value = [...merged, ...notes];
@@ -157,6 +158,7 @@ export function useCall(
     const cut = localCutoff(archiveUserId, currentId());
     if (cut && message.type !== 'system' && message.createdAt <= cut) return;
     const index = messages.value.findIndex((item) => item.id === message.id);
+    if (index < 0 && message.recalled) return;
     if (index >= 0) {
       const next = messages.value.slice();
       next[index] = { ...next[index], ...message };
@@ -407,7 +409,7 @@ export function useCall(
         const fresh = await listMessages(id);
         if (gen !== epoch || token !== historyToken || id !== currentId()) return;
         const extras = messages.value.filter((item) => item.type === 'system');
-        showHistory(fresh.messages, extras);
+        showHistory(fresh.messages, extras, fresh.hiddenIds || []);
       } catch {
         /* 已有的历史先留在页面上 */
       }
@@ -735,6 +737,34 @@ export function useCall(
     if (id === currentId()) messages.value = [];
   }
 
+  async function recallMessage(id: string): Promise<boolean> {
+    try {
+      const result = await emitAck<Ack>('chat:recall', { id });
+      if (!result.ok) {
+        error.value = result.message || '撤回失败';
+        return false;
+      }
+      return true;
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '撤回失败';
+      return false;
+    }
+  }
+
+  async function hideMessage(id: string): Promise<boolean> {
+    try {
+      const result = await emitAck<Ack>('chat:hide', { id });
+      if (!result.ok) {
+        error.value = result.message || '删除失败';
+        return false;
+      }
+      return true;
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '删除失败';
+      return false;
+    }
+  }
+
   async function sendVoice(content: string, durationMs: number, mime: string): Promise<boolean> {
     if (content.length > 400_000) {
       error.value = '语音太长';
@@ -799,9 +829,9 @@ export function useCall(
         archiveUserId = user.id;
       }
       try {
-        const serverMessages = (await listMessages(id)).messages;
+        const fresh = await listMessages(id);
         if (gen !== epoch || token !== historyToken || id !== currentId()) return;
-        showHistory(serverMessages);
+        showHistory(fresh.messages, [], fresh.hiddenIds || []);
       } catch {
         if (gen !== epoch || token !== historyToken || id !== currentId()) return;
         messages.value = visibleMessages(loadArchive(archiveUserId, id), id);
@@ -854,6 +884,8 @@ export function useCall(
     sendChat,
     sendVoice,
     sendMedia,
+    recallMessage,
+    hideMessage,
     clearLocalHistory,
     wipeHistory,
   };

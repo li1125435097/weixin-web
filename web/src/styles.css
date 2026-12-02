@@ -411,6 +411,21 @@ input:focus, textarea:focus { outline: none; }
 
 .wx-row.mine { flex-direction: row-reverse; }
 
+.wx-avatar-wrap { position: relative; flex: none; }
+
+.wx-temp-tag {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #fa9d3b;
+  color: #fff;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+}
+
 .wx-avatar {
   display: grid;
   place-items: center;
@@ -577,8 +592,13 @@ button.wx-photo {
 
 .wx-file small { color: #666; font-size: 12px; }
 
-.wx-copy {
+.wx-msg-actions {
+  display: flex;
+  gap: 8px;
   margin-top: 2px;
+}
+
+.wx-copy {
   padding: 0;
   border: 0;
   background: transparent;
@@ -645,6 +665,7 @@ button.wx-photo {
 
 .wx-pending {
   display: flex;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
   overflow-x: auto;
@@ -652,9 +673,14 @@ button.wx-photo {
 
 .wx-pending-item {
   position: relative;
+  width: 72px;
+  flex: none;
+}
+
+.wx-pending-face {
+  position: relative;
   width: 64px;
   height: 64px;
-  flex: none;
   overflow: hidden;
   border-radius: 6px;
   background: #fff;
@@ -664,6 +690,17 @@ button.wx-photo {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.wx-pending-name {
+  display: block;
+  max-width: 72px;
+  margin-top: 4px;
+  color: #666;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .wx-pending-item .wx-file-mark {

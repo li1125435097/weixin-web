@@ -88,7 +88,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayDisconnect, OnM
       }
       this.metas.set(client.id, { conversationId, userId: user.id, name });
       this.realtime.bindUser(user.id, client.id);
-      const summary = this.chat.list(user.id).find((item) => item.id === conversationId);
+      const summary = this.chat.describe(conversationId, user.id);
       const room = this.rooms.prepare(conversationId, user);
       let roomState: Record<string, unknown> | null = null;
       if (room && (room.ownerId === user.id || room.guest?.id === user.id)) {
@@ -204,6 +204,36 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayDisconnect, OnM
       if (saved.deletedIds.length > 0) {
         for (const memberId of members) this.realtime.toUser(memberId, 'chat:trim', { conversationId: meta.conversationId, ids: saved.deletedIds });
       }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) };
+    }
+  }
+
+  @SubscribeMessage('chat:recall')
+  recallMessage(@ConnectedSocket() client: Socket, @MessageBody() body: { id?: unknown }) {
+    const meta = this.metas.get(client.id);
+    if (!meta) return { ok: false, message: '未加入聊天' };
+    if (!this.allowChat(client.id)) return { ok: false, message: '发送太快了' };
+    const messageId = typeof body?.id === 'string' ? body.id : '';
+    try {
+      const message = this.chat.recall(meta.conversationId, meta.userId, messageId);
+      for (const memberId of this.chat.memberIds(meta.conversationId)) this.realtime.toUser(memberId, 'chat:new', message);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) };
+    }
+  }
+
+  @SubscribeMessage('chat:hide')
+  hideMessage(@ConnectedSocket() client: Socket, @MessageBody() body: { id?: unknown }) {
+    const meta = this.metas.get(client.id);
+    if (!meta) return { ok: false, message: '未加入聊天' };
+    if (!this.allowChat(client.id)) return { ok: false, message: '发送太快了' };
+    const messageId = typeof body?.id === 'string' ? body.id : '';
+    try {
+      this.chat.hideMessage(meta.conversationId, meta.userId, messageId);
+      this.realtime.toUser(meta.userId, 'chat:trim', { conversationId: meta.conversationId, ids: [messageId] });
       return { ok: true };
     } catch (error) {
       return { ok: false, message: errorMessage(error) };

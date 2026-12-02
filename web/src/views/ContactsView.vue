@@ -33,7 +33,10 @@
       </div>
       <div class="wx-cells">
         <button v-for="friend in friends" :key="friend.id" type="button" class="wx-cell" @click="open(friend.id)">
-          <span class="wx-avatar" :style="{ background: avatarColor(friend.displayName) }">{{ initial(friend.displayName) }}</span>
+          <span class="wx-avatar-wrap">
+            <span class="wx-avatar" :style="{ background: avatarColor(friend.displayName) }">{{ initial(friend.displayName) }}</span>
+            <i v-if="friend.temporary" class="wx-temp-tag">临时</i>
+          </span>
           <span class="wx-cell-main">
             <span class="wx-cell-top"><strong>{{ friend.displayName }}</strong></span>
             <p v-if="friend.username">{{ friend.username }}</p>

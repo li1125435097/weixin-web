@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { createRoom, ensureUser, listConversations } from '../api';
+import { createRoom, ensureUser, listConversations, openDirect } from '../api';
 import { loadArchive, localCutoff } from '../chat-archive';
 import { avatarColor, formatClock, initial, messagePreview } from '../ui';
 import type { ChatMessage, ConversationSummary } from '../types';
@@ -82,13 +82,28 @@ async function addFriend(): Promise<void> {
   await router.push('/contacts?add=1');
 }
 
+async function openItem(item: ConversationSummary): Promise<void> {
+  if (item.id.startsWith('friend:') && item.peerId) {
+    try {
+      const conversation = await openDirect(item.peerId);
+      await router.push(`/chat/${conversation.id}`);
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '无法打开聊天';
+    }
+    return;
+  }
+  await router.push(`/chat/${item.id}`);
+}
+
 onMounted(() => {
   void refresh();
   timer = window.setInterval(() => void refresh(), 5000);
+  window.addEventListener('wx-list-refresh', refresh);
 });
 
 onUnmounted(() => {
   window.clearInterval(timer);
+  window.removeEventListener('wx-list-refresh', refresh);
 });
 </script>
 
@@ -116,9 +131,12 @@ onUnmounted(() => {
         type="button"
         class="wx-cell"
         :class="{ active: item.id === activeId, ringing: item.roomStatus === 'ringing' }"
-        @click="router.push(`/chat/${item.id}`)"
+        @click="openItem(item)"
       >
-        <span class="wx-avatar" :style="{ background: avatarColor(item.title) }">{{ initial(item.title) }}</span>
+        <span class="wx-avatar-wrap">
+          <span class="wx-avatar" :style="{ background: avatarColor(item.title) }">{{ initial(item.title) }}</span>
+          <i v-if="item.temporary" class="wx-temp-tag">临时</i>
+        </span>
         <span class="wx-cell-main">
           <span class="wx-cell-top">
             <strong>{{ item.title }}</strong>

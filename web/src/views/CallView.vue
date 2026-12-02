@@ -36,7 +36,8 @@
         <button type="button" @click="askClear('local')">清空本地聊天记录</button>
         <button type="button" @click="askClear('all')">清空全部聊天记录</button>
         <button v-if="invitePath" type="button" @click="copyLink">复制邀请链接</button>
-        <button v-if="invitePath" class="danger" type="button" @click="closeChat">结束聊天</button>
+        <button v-if="peerName" type="button" @click="endChat">结束聊天</button>
+        <button v-if="invitePath && !peerName" class="danger" type="button" @click="closeChat">结束聊天</button>
       </div>
       <p v-if="peerReconnecting" class="wx-banner">对方正在重连</p>
       <div ref="scroller" class="wx-msgs" @scroll="onMsgsScroll">
@@ -48,7 +49,8 @@
         </section>
         <template v-for="(message, index) in messages" :key="message.id">
           <p v-if="showTime(index)" class="wx-time">{{ formatStamp(message.createdAt) }}</p>
-          <p v-if="message.type === 'system'" class="wx-system">{{ message.content }}</p>
+          <p v-if="message.recalled" class="wx-system">{{ message.senderId === selfId ? '你撤回了一条消息' : '对方撤回了一条消息' }}</p>
+          <p v-else-if="message.type === 'system'" class="wx-system">{{ message.content }}</p>
           <div v-else class="wx-row" :class="{ mine: message.senderId === selfId }">
             <span class="wx-avatar" :style="{ background: avatarColor(avatarName(message)) }">{{ initial(avatarName(message)) }}</span>
             <div class="wx-msg-col">
@@ -86,7 +88,11 @@
                 </span>
               </button>
               <p v-else class="wx-bubble">{{ message.content }}</p>
-              <button v-if="message.type === 'text'" type="button" class="wx-copy" @click="copyMessage(message)">复制</button>
+              <span class="wx-msg-actions">
+                <button v-if="message.type === 'text'" type="button" class="wx-copy" @click="copyMessage(message)">复制</button>
+                <button v-if="canRecall(message)" type="button" class="wx-copy" @click="recall(message)">撤回</button>
+                <button type="button" class="wx-copy" @click="hide(message)">删除</button>
+              </span>
               <em v-if="message.senderId === selfId" class="wx-read" :class="{ on: message.read }">{{ message.read ? '已读' : '未读' }}</em>
             </div>
           </div>
@@ -96,9 +102,12 @@
       <form class="wx-compose" :class="{ safe: !emojiOpen && !plusOpen }" @submit.prevent="send">
         <div v-if="pending.length" class="wx-pending">
           <div v-for="item in pending" :key="item.id" class="wx-pending-item" :title="item.name">
-            <img v-if="item.kind === 'image'" :src="item.url" alt="" />
-            <span v-else class="wx-file-mark" :data-kind="fileMark(item.name, item.mime).kind">{{ fileMark(item.name, item.mime).label }}</span>
-            <button type="button" class="wx-pending-x" aria-label="移除" @click="dropPending(item.id)">×</button>
+            <div class="wx-pending-face">
+              <img v-if="item.kind === 'image'" :src="item.url" alt="" />
+              <span v-else class="wx-file-mark" :data-kind="fileMark(item.name, item.mime).kind">{{ fileMark(item.name, item.mime).label }}</span>
+              <button type="button" class="wx-pending-x" aria-label="移除" @click="dropPending(item.id)">×</button>
+            </div>
+            <span v-if="item.kind === 'file'" class="wx-pending-name">{{ shortFileName(item.name) }}</span>
           </div>
         </div>
         <div class="wx-compose-bar">
@@ -248,10 +257,10 @@ import EmojiPanel from '../components/EmojiPanel.vue';
 import SessionList from '../components/SessionList.vue';
 import WxFrame from '../components/WxFrame.vue';
 import WxIcon from '../components/WxIcon.vue';
-import { apiUrl, clearMessages } from '../api';
+import { apiUrl, clearMessages, hideConversation, uploadFile } from '../api';
 import { useCall, type DeviceState } from '../composables/useCall';
 import type { ChatMessage } from '../types';
-import { avatarColor, fileMark, formatStamp, initial, messagePreview } from '../ui';
+import { avatarColor, fileMark, formatStamp, initial, messagePreview, shortFileName } from '../ui';
 
 const route = useRoute();
 const router = useRouter();
@@ -324,6 +333,8 @@ const {
   sendChat,
   sendVoice,
   sendMedia,
+  recallMessage,
+  hideMessage,
   clearLocalHistory,
   wipeHistory,
 } = useCall(conversationId, { local: localVideo, remote: remoteVideo });
@@ -356,7 +367,7 @@ const deviceLine = computed(() => {
   return parts.join(' · ');
 });
 const canSend = computed(() => Boolean(draft.value.trim() || pending.value.length));
-const gallery = computed(() => messages.value.filter((item) => item.type === 'image' || item.type === 'file'));
+const gallery = computed(() => messages.value.filter((item) => !item.recalled && (item.type === 'image' || item.type === 'file')));
 const previewIndex = computed(() => gallery.value.findIndex((item) => item.id === previewId.value));
 const previewItem = computed(() => (previewIndex.value >= 0 ? gallery.value[previewIndex.value] : null));
 
@@ -624,8 +635,8 @@ function addIncoming(files: File[], force?: 'image' | 'file'): void {
       skipped = '暂不支持这种图片';
       continue;
     }
-    if (!asImage && file.size > 750_000) {
-      skipped = '文件太大，请换一个小于 750KB 的文件';
+    if (!asImage && file.size > FILE_MAX) {
+      skipped = '文件太大，请换一个小于 100MB 的文件';
       continue;
     }
     const mime = asImage ? imageType : file.type.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
@@ -755,21 +766,40 @@ async function sendPending(item: PendingMedia): Promise<boolean> {
     const payload = await prepareImage(item.file);
     return sendMedia({ type: 'image', content: payload.content, mime: payload.mime, name: item.name });
   }
-  if (item.file.size > 750_000) {
-    error.value = '文件太大，请换一个小于 750KB 的文件';
+  if (item.file.size > FILE_MAX) {
+    error.value = '文件太大，请换一个小于 100MB 的文件';
     return false;
   }
-  const content = await blobToBase64(item.file);
-  if (content.length > 1_000_000) {
-    error.value = '文件太大';
-    return false;
-  }
+  const uploaded = await uploadFile(item.file);
   return sendMedia({
     type: 'file',
-    content,
-    mime: item.mime || 'application/octet-stream',
+    content: uploaded.name,
+    mime: uploaded.mime || item.mime || 'application/octet-stream',
     name: item.name || '文件',
   });
+}
+
+function canRecall(message: ChatMessage): boolean {
+  return message.senderId === selfId.value && !message.recalled && now.value - message.createdAt <= 3 * 60 * 1000;
+}
+
+async function recall(message: ChatMessage): Promise<void> {
+  await recallMessage(message.id);
+}
+
+async function hide(message: ChatMessage): Promise<void> {
+  await hideMessage(message.id);
+}
+
+async function endChat(): Promise<void> {
+  menuOpen.value = false;
+  try {
+    await hideConversation(conversationId.value);
+    window.dispatchEvent(new Event('wx-list-refresh'));
+    await router.push('/');
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '结束聊天失败';
+  }
 }
 
 async function copyText(text: string): Promise<void> {
@@ -1030,6 +1060,7 @@ async function holdEnd(): Promise<void> {
 }
 
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+const FILE_MAX = 100 * 1024 * 1024;
 
 interface PendingMedia {
   id: string;

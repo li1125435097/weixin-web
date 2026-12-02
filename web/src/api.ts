@@ -74,7 +74,23 @@ export const joinRoom = (roomId: string, nickname?: string) =>
 
 export const listConversations = () => api<{ conversations: ConversationSummary[] }>('/api/conversations');
 
-export const listMessages = (conversationId: string) => api<{ messages: ChatMessage[] }>(`/api/conversations/${conversationId}/messages`);
+export const listMessages = (conversationId: string) =>
+  api<{ messages: ChatMessage[]; hiddenIds?: string[] }>(`/api/conversations/${conversationId}/messages`);
+
+export const hideConversation = (conversationId: string) =>
+  api<{ ok: boolean }>(`/api/conversations/${conversationId}/hide`, { method: 'POST' });
+
+export function uploadFile(file: File) {
+  return api<{ name: string; size: number; mime: string }>('/api/media', {
+    method: 'POST',
+    body: file,
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name || '文件'),
+      'X-File-Mime': file.type || 'application/octet-stream',
+    },
+  });
+}
 
 export const clearMessages = (conversationId: string) =>
   api<{ ok: boolean }>(`/api/conversations/${conversationId}/messages`, { method: 'DELETE' });

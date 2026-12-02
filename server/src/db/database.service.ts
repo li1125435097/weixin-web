@@ -106,10 +106,27 @@ export class DatabaseService implements OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender_id, type, created_at);
       CREATE INDEX IF NOT EXISTS users_temp_expiry ON users(kind, expires_at);
     `);
-    const columns = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
-    if (!columns.some((column) => column.name === 'name')) {
-      this.db.exec('ALTER TABLE messages ADD COLUMN name TEXT');
-    }
+    this.ensureColumn('messages', 'name', 'ALTER TABLE messages ADD COLUMN name TEXT');
+    this.ensureColumn('messages', 'removal', 'ALTER TABLE messages ADD COLUMN removal INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('messages', 'recalled', 'ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_list_hides (
+        user_id TEXT NOT NULL,
+        peer_id TEXT NOT NULL,
+        PRIMARY KEY (user_id, peer_id)
+      );
+      CREATE TABLE IF NOT EXISTS stored_files (
+        path TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === column)) this.db.exec(ddl);
   }
 
   private importUsers(file: string): void {

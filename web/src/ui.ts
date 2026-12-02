@@ -39,6 +39,16 @@ export function fileMark(name?: string, mime?: string): { kind: string; label: s
   return { kind: 'file', label: '文件' };
 }
 
+export function shortFileName(name: string): string {
+  const clean = name.trim() || '文件';
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 && clean.length - dot <= 8 ? clean.slice(dot) : '';
+  const stem = ext ? clean.slice(0, dot) : clean;
+  const chars = [...stem];
+  if (chars.length <= 8) return clean;
+  return `${chars.slice(0, 8).join('')}…${ext}`;
+}
+
 export function formatStamp(value: number): string {
   if (!value) return '';
   const date = new Date(value);

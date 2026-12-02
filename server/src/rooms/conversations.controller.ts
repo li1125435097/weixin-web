@@ -35,7 +35,15 @@ export class ConversationsController {
     const user = this.session.require(req);
     const result = this.chat.messages(id, user.id);
     if (result.peerId) this.realtime.toUser(result.peerId, 'chat:read', { conversationId: id, readAt: result.readAt });
-    return { messages: result.messages };
+    return { messages: result.messages, hiddenIds: result.hiddenIds };
+  }
+
+  @Post(':id/hide')
+  @HttpCode(200)
+  hide(@Param('id') id: string, @Req() req: Request) {
+    const user = this.session.require(req);
+    this.chat.hideFromList(user.id, id);
+    return { ok: true };
   }
 
   @Delete(':id/messages')

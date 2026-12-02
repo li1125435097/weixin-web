@@ -14,6 +14,7 @@ export interface ChatDraft {
   mime?: string;
   name?: string;
   persist: boolean;
+  upload?: boolean;
 }
 
 export function normalizeChat(input: unknown): ChatDraft {
@@ -52,6 +53,9 @@ function normalizeImage(raw: { content?: unknown; mime?: unknown }): ChatDraft {
 }
 
 function normalizeFile(raw: { content?: unknown; mime?: unknown; name?: unknown }): ChatDraft {
+  if (typeof raw.content === 'string' && /^f_[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(raw.content)) {
+    return { type: 'file', content: raw.content, mime: cleanMime(raw.mime), name: cleanName(raw.name), persist: true, upload: true };
+  }
   const content = base64Content(raw.content, '文件无效');
   const mime = cleanMime(raw.mime);
   return { type: 'file', content, mime, name: cleanName(raw.name), persist: true };

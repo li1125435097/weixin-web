@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import path from 'path';
 import { Injectable } from '@nestjs/common';
 import { newId } from '../common/ids';
@@ -54,5 +54,18 @@ export class MediaStore {
 
   publicName(relative: string): string {
     return relative.slice('uploads/'.length);
+  }
+
+  listFiles(): Array<{ name: string; size: number; mtime: number }> {
+    if (!existsSync(this.root)) return [];
+    const found: Array<{ name: string; size: number; mtime: number }> = [];
+    for (const name of readdirSync(this.root)) {
+      if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(name)) continue;
+      const file = path.join(this.root, name);
+      const stat = statSync(file);
+      if (!stat.isFile()) continue;
+      found.push({ name, size: stat.size, mtime: stat.mtimeMs });
+    }
+    return found;
   }
 }
