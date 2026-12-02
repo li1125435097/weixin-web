@@ -21,6 +21,8 @@ export interface ChatMessage {
   read?: boolean;
   missing?: boolean;
   recalled?: boolean;
+  pending?: boolean;
+  clientId?: string;
 }
 
 export interface ConversationSummary {

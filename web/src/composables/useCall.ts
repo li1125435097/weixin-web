@@ -141,7 +141,7 @@ export function useCall(
 
   function persistArchive(): void {
     if (!archiveUserId) return;
-    saveArchive(archiveUserId, currentId(), messages.value);
+    saveArchive(archiveUserId, currentId(), messages.value.filter((item) => !item.pending));
   }
 
   function showHistory(server: ChatMessage[], extras: ChatMessage[] = [], hiddenIds: string[] = []): void {
@@ -157,16 +157,30 @@ export function useCall(
   function rememberMessage(message: ChatMessage): void {
     const cut = localCutoff(archiveUserId, currentId());
     if (cut && message.type !== 'system' && message.createdAt <= cut) return;
-    const index = messages.value.findIndex((item) => item.id === message.id);
+    const localIndex = message.clientId
+      ? messages.value.findIndex((item) => item.pending && item.id === message.clientId)
+      : -1;
+    const index = localIndex >= 0 ? localIndex : messages.value.findIndex((item) => item.id === message.id);
     if (index < 0 && message.recalled) return;
     if (index >= 0) {
       const next = messages.value.slice();
-      next[index] = { ...next[index], ...message };
+      next[index] = { ...next[index], ...message, pending: false };
       messages.value = next;
     } else {
       messages.value = [...messages.value, message];
     }
     if (message.type !== 'system') persistArchive();
+  }
+
+  function appendLocal(message: ChatMessage): void {
+    messages.value = [...messages.value, message];
+  }
+
+  function removeLocal(id: string): void {
+    const next = messages.value.filter((item) => item.id !== id);
+    if (next.length === messages.value.length) return;
+    messages.value = next;
+    persistArchive();
   }
 
   function inCall(): boolean {
@@ -572,9 +586,15 @@ export function useCall(
     messages.value = messages.value.map((item) => (item.senderId === selfId.value && item.createdAt <= readAt ? { ...item, read: true } : item));
     persistArchive();
   });
-  socket.on('chat:trim', (payload: { ids?: string[] }) => {
+  socket.on('chat:trim', (payload: { conversationId?: string; ids?: string[] }) => {
     const ids = new Set(payload?.ids || []);
     if (ids.size === 0) return;
+    if (payload?.conversationId && payload.conversationId !== currentId()) {
+      const id = payload.conversationId;
+      const archived = loadArchive(archiveUserId, id).filter((item) => !ids.has(item.id));
+      saveArchive(archiveUserId, id, archived);
+      return;
+    }
     const next = messages.value.filter((item) => !ids.has(item.id));
     if (next.length === messages.value.length) return;
     messages.value = next;
@@ -704,7 +724,13 @@ export function useCall(
     }
   }
 
-  async function sendMedia(payload: { type: 'image' | 'file'; content: string; mime: string; name?: string }): Promise<boolean> {
+  async function sendMedia(payload: {
+    type: 'image' | 'file';
+    content: string;
+    mime: string;
+    name?: string;
+    clientId?: string;
+  }): Promise<boolean> {
     if (payload.content.length > 1_000_000) {
       error.value = payload.type === 'image' ? '图片太大' : '文件太大';
       return false;
@@ -752,14 +778,24 @@ export function useCall(
   }
 
   async function hideMessage(id: string): Promise<boolean> {
+    const snapshot = messages.value;
+    const next = snapshot.filter((item) => item.id !== id);
+    if (next.length !== snapshot.length) {
+      messages.value = next;
+      persistArchive();
+    }
     try {
       const result = await emitAck<Ack>('chat:hide', { id });
       if (!result.ok) {
+        messages.value = snapshot;
+        persistArchive();
         error.value = result.message || '删除失败';
         return false;
       }
       return true;
     } catch (err) {
+      messages.value = snapshot;
+      persistArchive();
       error.value = err instanceof Error ? err.message : '删除失败';
       return false;
     }
@@ -884,6 +920,8 @@ export function useCall(
     sendChat,
     sendVoice,
     sendMedia,
+    appendLocal,
+    removeLocal,
     recallMessage,
     hideMessage,
     clearLocalHistory,

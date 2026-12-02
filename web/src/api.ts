@@ -80,16 +80,76 @@ export const listMessages = (conversationId: string) =>
 export const hideConversation = (conversationId: string) =>
   api<{ ok: boolean }>(`/api/conversations/${conversationId}/hide`, { method: 'POST' });
 
-export function uploadFile(file: File) {
-  return api<{ name: string; size: number; mime: string }>('/api/media', {
-    method: 'POST',
-    body: file,
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'X-File-Name': encodeURIComponent(file.name || '文件'),
-      'X-File-Mime': file.type || 'application/octet-stream',
-    },
+export function uploadFile(
+  file: File,
+  onProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<{ name: string; size: number; mime: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', withBase('/api/media'));
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name || '文件'));
+    xhr.setRequestHeader('X-File-Mime', file.type || 'application/octet-stream');
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      let data: { message?: unknown; name?: string; size?: number; mime?: string } = {};
+      if (xhr.responseText) {
+        try {
+          data = JSON.parse(xhr.responseText) as typeof data;
+        } catch {
+          reject(new Error('服务器返回了无法识别的内容'));
+          return;
+        }
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(typeof data.message === 'string' ? data.message : '上传失败'));
+        return;
+      }
+      if (!data.name) {
+        reject(new Error('上传失败'));
+        return;
+      }
+      resolve({ name: data.name, size: Number(data.size) || file.size, mime: data.mime || file.type });
+    };
+    xhr.onerror = () => reject(new Error('上传失败'));
+    xhr.onabort = () => reject(new DOMException('Aborted', 'AbortError'));
+    const abort = () => xhr.abort();
+    if (signal) {
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener('abort', abort, { once: true });
+    }
+    xhr.send(file);
   });
+}
+
+export async function downloadBlob(
+  path: string,
+  onProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(withBase(path), { credentials: 'include', signal });
+  if (!response.ok) throw new Error('已删除');
+  const total = Number(response.headers.get('content-length') || 0);
+  if (!response.body) return response.blob();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onProgress?.(loaded, total);
+  }
+  const blob = new Blob(chunks as BlobPart[]);
+  return blob;
 }
 
 export const clearMessages = (conversationId: string) =>

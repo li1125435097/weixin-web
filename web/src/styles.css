@@ -592,6 +592,60 @@ button.wx-photo {
 
 .wx-file small { color: #666; font-size: 12px; }
 
+.wx-media {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wx-media .wx-file { width: min(240px, 100%); }
+
+.wx-xfer {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.wx-row.mine .wx-xfer { margin-left: auto; }
+
+.wx-xfer-bar {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.wx-xfer-bar i {
+  display: block;
+  height: 100%;
+  background: #07c160;
+  transition: width 0.16s linear;
+}
+
+.wx-xfer-bar.indeterminate i {
+  width: 36% !important;
+  animation: wx-xfer-slide 1s ease-in-out infinite;
+}
+
+.wx-xfer small {
+  display: block;
+  margin-top: 4px;
+  color: #888;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.wx-xfer.fail .wx-xfer-bar i { background: #fa5151; }
+
+.wx-xfer.fail small { color: #fa5151; }
+
+@keyframes wx-xfer-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(280%); }
+}
+
 .wx-msg-actions {
   display: flex;
   gap: 8px;

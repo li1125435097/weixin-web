@@ -15,20 +15,22 @@ export interface ChatDraft {
   name?: string;
   persist: boolean;
   upload?: boolean;
+  clientId?: string;
 }
 
 export function normalizeChat(input: unknown): ChatDraft {
   if (!input || typeof input !== 'object') throw new BadRequestException('消息无效');
-  const raw = input as { content?: unknown; type?: unknown; durationMs?: unknown; mime?: unknown; name?: unknown };
-  if (raw.type === 'voice') return normalizeVoice(raw);
-  if (raw.type === 'image') return normalizeImage(raw);
-  if (raw.type === 'file') return normalizeFile(raw);
+  const raw = input as { content?: unknown; type?: unknown; durationMs?: unknown; mime?: unknown; name?: unknown; clientId?: unknown };
+  const clientId = cleanClientId(raw.clientId);
+  if (raw.type === 'voice') return { ...normalizeVoice(raw), clientId };
+  if (raw.type === 'image') return { ...normalizeImage(raw), clientId };
+  if (raw.type === 'file') return { ...normalizeFile(raw), clientId };
   if (typeof raw.content !== 'string') throw new BadRequestException('消息无效');
   const text = raw.content.replace(/\u0000/g, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
   if (!text) throw new BadRequestException('消息不能为空');
   const units = textUnits(text);
   if (units > TEXT_SEND_UNITS) throw new BadRequestException('消息太长');
-  return { type: 'text', content: text, persist: units <= TEXT_PERSIST_UNITS };
+  return { type: 'text', content: text, persist: units <= TEXT_PERSIST_UNITS, clientId };
 }
 
 function normalizeVoice(raw: { content?: unknown; durationMs?: unknown; mime?: unknown }): ChatDraft {
@@ -84,4 +86,10 @@ function cleanName(value: unknown): string {
   const base = value.replace(/\\/g, '/').split('/').pop() || '';
   const cleaned = base.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 80);
   return cleaned || '文件';
+}
+
+function cleanClientId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (!/^local_[A-Za-z0-9_]+$/.test(value) || value.length > 48) return undefined;
+  return value;
 }

@@ -72,26 +72,41 @@
               >
                 已删除
               </button>
-              <img
-                v-else-if="message.type === 'image'"
-                class="wx-photo"
-                :src="mediaSrc(message)"
-                alt="图片"
-                @click="openPreview(message)"
-                @load="stickToBottom"
-              />
-              <button v-else-if="message.type === 'file'" type="button" class="wx-file" @click="openPreview(message)">
-                <span class="wx-file-mark" :data-kind="fileMark(message.name, message.mime).kind">{{ fileMark(message.name, message.mime).label }}</span>
-                <span class="wx-file-meta">
-                  <strong>{{ message.missing ? '已删除' : message.name || '文件' }}</strong>
-                  <small>{{ message.missing ? '文件已删除' : '点击查看' }}</small>
-                </span>
-              </button>
+              <div v-else-if="message.type === 'image'" class="wx-media">
+                <img
+                  class="wx-photo"
+                  :src="mediaSrc(message)"
+                  alt="图片"
+                  @click="openPreview(message)"
+                  @load="stickToBottom"
+                />
+                <div v-if="xferOf(message)" class="wx-xfer" :class="{ fail: Boolean(xferOf(message)?.error) }">
+                  <div class="wx-xfer-bar" :class="{ indeterminate: xferOf(message)?.indeterminate }">
+                    <i :style="{ width: `${xferOf(message)?.percent || 0}%` }"></i>
+                  </div>
+                  <small>{{ xferText(message) }}</small>
+                </div>
+              </div>
+              <div v-else-if="message.type === 'file'" class="wx-media">
+                <button type="button" class="wx-file" @click="openPreview(message)">
+                  <span class="wx-file-mark" :data-kind="fileMark(message.name, message.mime).kind">{{ fileMark(message.name, message.mime).label }}</span>
+                  <span class="wx-file-meta">
+                    <strong>{{ message.missing ? '已删除' : message.name || '文件' }}</strong>
+                    <small>{{ fileHint(message) }}</small>
+                  </span>
+                </button>
+                <div v-if="xferOf(message)" class="wx-xfer" :class="{ fail: Boolean(xferOf(message)?.error) }">
+                  <div class="wx-xfer-bar" :class="{ indeterminate: xferOf(message)?.indeterminate }">
+                    <i :style="{ width: `${xferOf(message)?.percent || 0}%` }"></i>
+                  </div>
+                  <small>{{ xferText(message) }}</small>
+                </div>
+              </div>
               <p v-else class="wx-bubble">{{ message.content }}</p>
               <span class="wx-msg-actions">
                 <button v-if="message.type === 'text'" type="button" class="wx-copy" @click="copyMessage(message)">复制</button>
-                <button v-if="canRecall(message)" type="button" class="wx-copy" @click="recall(message)">撤回</button>
-                <button type="button" class="wx-copy" @click="hide(message)">删除</button>
+                <button v-if="canRecall(message)" type="button" class="wx-copy" @click="askAction('recall', message)">撤回</button>
+                <button type="button" class="wx-copy" @click="askAction('hide', message)">删除</button>
               </span>
               <em v-if="message.senderId === selfId" class="wx-read" :class="{ on: message.read }">{{ message.read ? '已读' : '未读' }}</em>
             </div>
@@ -231,12 +246,18 @@
     </div>
     <p v-if="toast" class="wx-toast">{{ toast }}</p>
 
-    <div v-if="shareOpen || clearAsk" class="wx-mask" @click.self="closeSheets">
+    <div v-if="shareOpen || clearAsk || actionAsk" class="wx-mask" @click.self="closeSheets">
       <div class="wx-sheet">
         <template v-if="shareOpen">
           <h3>对方还没进来</h3>
           <p class="wx-url">{{ link }}</p>
           <button class="wx-green" type="button" @click="copyLink">复制邀请链接</button>
+        </template>
+        <template v-else-if="actionAsk">
+          <h3>{{ actionAsk.kind === 'recall' ? '撤回消息' : '删除消息' }}</h3>
+          <p v-if="actionAsk.kind === 'recall'">撤回后聊天双方都看不到这条消息。</p>
+          <p v-else>删除后只从你这边的聊天记录去掉，对方仍能看到。</p>
+          <button class="danger" type="button" @click="confirmAction">{{ actionAsk.kind === 'recall' ? '撤回' : '删除' }}</button>
         </template>
         <template v-else>
           <h3>{{ clearAsk === 'local' ? '清空本地聊天记录' : '清空全部聊天记录' }}</h3>
@@ -257,7 +278,7 @@ import EmojiPanel from '../components/EmojiPanel.vue';
 import SessionList from '../components/SessionList.vue';
 import WxFrame from '../components/WxFrame.vue';
 import WxIcon from '../components/WxIcon.vue';
-import { apiUrl, clearMessages, hideConversation, uploadFile } from '../api';
+import { apiUrl, clearMessages, downloadBlob, hideConversation, uploadFile } from '../api';
 import { useCall, type DeviceState } from '../composables/useCall';
 import type { ChatMessage } from '../types';
 import { avatarColor, fileMark, formatStamp, initial, messagePreview, shortFileName } from '../ui';
@@ -276,6 +297,8 @@ const shareOpen = ref(false);
 const menuOpen = ref(false);
 const clearAsk = ref<'' | 'local' | 'all'>('');
 const plusOpen = ref(false);
+const actionAsk = ref<{ kind: 'recall' | 'hide'; message: ChatMessage } | null>(null);
+const transfers = ref<Record<string, TransferState>>({});
 const pinBottom = ref(true);
 const imageInput = ref<HTMLInputElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -292,6 +315,7 @@ const playingId = ref<string | null>(null);
 const now = ref(Date.now());
 const audio = new Audio();
 const urls = new Map<string, string>();
+const aborts = new Map<string, AbortController>();
 let clockTimer = 0;
 let maxTimer = 0;
 let dragTimer = 0;
@@ -333,6 +357,8 @@ const {
   sendChat,
   sendVoice,
   sendMedia,
+  appendLocal,
+  removeLocal,
   recallMessage,
   hideMessage,
   clearLocalHistory,
@@ -367,9 +393,27 @@ const deviceLine = computed(() => {
   return parts.join(' · ');
 });
 const canSend = computed(() => Boolean(draft.value.trim() || pending.value.length));
-const gallery = computed(() => messages.value.filter((item) => !item.recalled && (item.type === 'image' || item.type === 'file')));
+const gallery = computed(() =>
+  messages.value.filter((item) => !item.recalled && !item.pending && !item.missing && (item.type === 'image' || item.type === 'file')),
+);
 const previewIndex = computed(() => gallery.value.findIndex((item) => item.id === previewId.value));
 const previewItem = computed(() => (previewIndex.value >= 0 ? gallery.value[previewIndex.value] : null));
+
+watch(
+  messages,
+  (rows) => {
+    const ids = new Set(rows.map((item) => item.id));
+    for (const id of Object.keys(transfers.value)) {
+      const item = transfers.value[id];
+      if (item.kind === 'upload' && !item.error && !ids.has(id)) clearTransfer(id);
+    }
+    for (const [id, url] of [...urls.entries()]) {
+      if (!id.startsWith('local_') || ids.has(id)) continue;
+      URL.revokeObjectURL(url);
+      urls.delete(id);
+    }
+  },
+);
 
 watch(draft, () => {
   void nextTick(fitDraft);
@@ -386,6 +430,9 @@ watch(conversationId, () => {
   menuOpen.value = false;
   shareOpen.value = false;
   clearAsk.value = '';
+  actionAsk.value = null;
+  abortAllTransfers();
+  transfers.value = {};
   audio.pause();
   playingId.value = null;
   urls.forEach((url) => URL.revokeObjectURL(url));
@@ -451,6 +498,7 @@ onUnmounted(() => {
   window.clearTimeout(maxTimer);
   window.clearTimeout(dragTimer);
   audio.pause();
+  abortAllTransfers();
   urls.forEach((url) => URL.revokeObjectURL(url));
   clearPending();
   recordStream?.getTracks().forEach((track) => track.stop());
@@ -739,56 +787,117 @@ async function send(): Promise<void> {
   if (!items.length && !text.trim()) return;
   sending.value = true;
   pinBottom.value = true;
+  pending.value = [];
+  draft.value = '';
+  void nextTick(fitDraft);
   try {
-    for (const item of items) {
-      let ok = false;
-      try {
-        ok = await sendPending(item);
-      } catch (err) {
-        error.value = err instanceof Error ? err.message : '发送失败';
-        return;
-      }
-      if (!ok) return;
-      dropPending(item.id);
-    }
-    if (!text.trim()) return;
-    if (await sendChat(text)) {
-      draft.value = '';
-      void nextTick(fitDraft);
-    }
+    for (const item of items) void publishMedia(item);
+    if (text.trim()) void sendChat(text);
   } finally {
     sending.value = false;
   }
 }
 
-async function sendPending(item: PendingMedia): Promise<boolean> {
-  if (item.kind === 'image') {
-    const payload = await prepareImage(item.file);
-    return sendMedia({ type: 'image', content: payload.content, mime: payload.mime, name: item.name });
+function localMessage(item: PendingMedia): ChatMessage {
+  const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  if (item.kind === 'image' && item.url) urls.set(id, item.url);
+  return {
+    id,
+    conversationId: conversationId.value,
+    senderId: selfId.value,
+    senderName: selfName.value,
+    type: item.kind,
+    content: item.kind === 'image' ? item.url : '',
+    createdAt: Date.now(),
+    mime: item.mime,
+    name: item.name,
+    pending: true,
+    clientId: id,
+  };
+}
+
+async function publishMedia(item: PendingMedia): Promise<void> {
+  const local = localMessage(item);
+  appendLocal(local);
+  stickToBottom();
+  const controller = new AbortController();
+  aborts.set(local.id, controller);
+  setTransfer(local.id, { kind: 'upload', percent: item.kind === 'file' ? 0 : 8 });
+  try {
+    if (item.kind === 'image') {
+      const payload = await prepareImage(item.file);
+      if (controller.signal.aborted) return;
+      setTransfer(local.id, { kind: 'upload', percent: 90 });
+      const ok = await sendMedia({
+        type: 'image',
+        content: payload.content,
+        mime: payload.mime,
+        name: item.name,
+        clientId: local.id,
+      });
+      if (!ok) throw new Error('发送失败');
+      setTransfer(local.id, { kind: 'upload', percent: 100 });
+    } else {
+      if (item.file.size > FILE_MAX) throw new Error('文件太大，请换一个小于 100MB 的文件');
+      const uploaded = await uploadFile(
+        item.file,
+        (loaded, total) => {
+          const percent = total ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+          setTransfer(local.id, { kind: 'upload', percent, indeterminate: !total });
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setTransfer(local.id, { kind: 'upload', percent: 99 });
+      const ok = await sendMedia({
+        type: 'file',
+        content: uploaded.name,
+        mime: uploaded.mime || item.mime || 'application/octet-stream',
+        name: item.name || '文件',
+        clientId: local.id,
+      });
+      if (!ok) throw new Error('发送失败');
+      setTransfer(local.id, { kind: 'upload', percent: 100 });
+    }
+  } catch (err) {
+    if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+    const text = err instanceof Error ? err.message : '发送失败';
+    setTransfer(local.id, { kind: 'upload', percent: transfers.value[local.id]?.percent || 0, error: text });
+    error.value = text;
+  } finally {
+    aborts.delete(local.id);
   }
-  if (item.file.size > FILE_MAX) {
-    error.value = '文件太大，请换一个小于 100MB 的文件';
-    return false;
-  }
-  const uploaded = await uploadFile(item.file);
-  return sendMedia({
-    type: 'file',
-    content: uploaded.name,
-    mime: uploaded.mime || item.mime || 'application/octet-stream',
-    name: item.name || '文件',
-  });
 }
 
 function canRecall(message: ChatMessage): boolean {
-  return message.senderId === selfId.value && !message.recalled && now.value - message.createdAt <= 3 * 60 * 1000;
+  return (
+    !message.pending &&
+    message.senderId === selfId.value &&
+    !message.recalled &&
+    now.value - message.createdAt <= 3 * 60 * 1000
+  );
 }
 
-async function recall(message: ChatMessage): Promise<void> {
-  await recallMessage(message.id);
+function askAction(kind: 'recall' | 'hide', message: ChatMessage): void {
+  actionAsk.value = { kind, message };
 }
 
-async function hide(message: ChatMessage): Promise<void> {
-  await hideMessage(message.id);
+async function confirmAction(): Promise<void> {
+  const ask = actionAsk.value;
+  if (!ask) return;
+  actionAsk.value = null;
+  if (previewId.value === ask.message.id) closePreview();
+  if (ask.kind === 'recall') {
+    await recallMessage(ask.message.id);
+    return;
+  }
+  abortTransfer(ask.message.id);
+  clearTransfer(ask.message.id);
+  if (ask.message.pending) {
+    removeLocal(ask.message.id);
+    return;
+  }
+  await hideMessage(ask.message.id);
 }
 
 async function endChat(): Promise<void> {
@@ -834,6 +943,7 @@ async function copyMessage(message: ChatMessage): Promise<void> {
 function closeSheets(): void {
   shareOpen.value = false;
   clearAsk.value = '';
+  actionAsk.value = null;
 }
 
 function askClear(mode: 'local' | 'all'): void {
@@ -878,6 +988,7 @@ function voiceWidth(message: ChatMessage): string {
 
 function openPreview(message: ChatMessage): void {
   if (message.type !== 'image' && message.type !== 'file') return;
+  if (message.pending || message.missing) return;
   previewId.value = message.id;
 }
 
@@ -898,9 +1009,55 @@ function onPreviewKey(event: KeyboardEvent): void {
 }
 
 function mediaSrc(message: ChatMessage): string {
+  const local = urls.get(message.id);
+  if (local) return local;
   if (message.missing || !message.content) return '';
   if (message.content.startsWith('/api/media/')) return apiUrl(message.content);
+  if (message.content.startsWith('blob:')) return message.content;
   return binaryUrl(message);
+}
+
+function xferOf(message: ChatMessage): TransferState | undefined {
+  return transfers.value[message.id];
+}
+
+function xferText(message: ChatMessage): string {
+  const item = xferOf(message);
+  if (!item) return '';
+  if (item.error) return item.error;
+  if (item.kind === 'upload') return item.indeterminate ? '上传中' : `上传中 ${item.percent}%`;
+  return item.indeterminate ? '下载中' : `下载中 ${item.percent}%`;
+}
+
+function fileHint(message: ChatMessage): string {
+  if (message.missing) return '文件已删除';
+  const item = xferOf(message);
+  if (item?.error) return item.kind === 'upload' ? '发送失败' : '下载失败';
+  if (item?.kind === 'upload') return '正在发送';
+  if (item?.kind === 'download') return '正在下载';
+  if (message.pending) return '正在发送';
+  return '点击查看';
+}
+
+function setTransfer(id: string, item: TransferState): void {
+  transfers.value = { ...transfers.value, [id]: item };
+}
+
+function clearTransfer(id: string): void {
+  if (!transfers.value[id]) return;
+  const next = { ...transfers.value };
+  delete next[id];
+  transfers.value = next;
+}
+
+function abortTransfer(id: string): void {
+  aborts.get(id)?.abort();
+  aborts.delete(id);
+}
+
+function abortAllTransfers(): void {
+  for (const controller of aborts.values()) controller.abort();
+  aborts.clear();
 }
 
 function downloadName(message: ChatMessage): string {
@@ -929,18 +1086,40 @@ function binaryUrl(message: ChatMessage): string {
 }
 
 async function downloadMessage(message: ChatMessage): Promise<void> {
-  if (message.missing || !message.content) {
+  closePreview();
+  if (message.missing || !message.content || message.pending) {
     error.value = '已删除';
     return;
   }
+  if (transfers.value[message.id]?.kind === 'download' && !transfers.value[message.id]?.error) return;
   const filename = downloadName(message);
   if (message.content.startsWith('/api/media/')) {
-    const response = await fetch(apiUrl(message.content), { credentials: 'include' });
-    if (!response.ok) {
-      error.value = '已删除';
-      return;
+    const controller = new AbortController();
+    aborts.set(message.id, controller);
+    setTransfer(message.id, { kind: 'download', percent: 0, indeterminate: true });
+    try {
+      const blob = await downloadBlob(
+        message.content,
+        (loaded, total) => {
+          setTransfer(message.id, {
+            kind: 'download',
+            percent: total ? Math.min(99, Math.round((loaded / total) * 100)) : 30,
+            indeterminate: !total,
+          });
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setTransfer(message.id, { kind: 'download', percent: 100 });
+      saveBlob(blob, filename);
+      window.setTimeout(() => clearTransfer(message.id), 800);
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+      setTransfer(message.id, { kind: 'download', percent: 0, error: err instanceof Error ? err.message : '下载失败' });
+      error.value = err instanceof Error ? err.message : '下载失败';
+    } finally {
+      aborts.delete(message.id);
     }
-    saveBlob(await response.blob(), filename);
     return;
   }
   const href = binaryUrl(message);
@@ -1061,6 +1240,13 @@ async function holdEnd(): Promise<void> {
 
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const FILE_MAX = 100 * 1024 * 1024;
+
+interface TransferState {
+  kind: 'upload' | 'download';
+  percent: number;
+  error?: string;
+  indeterminate?: boolean;
+}
 
 interface PendingMedia {
   id: string;

@@ -22,6 +22,7 @@ export interface ChatMessage {
   read: boolean;
   missing?: boolean;
   recalled?: boolean;
+  clientId?: string;
 }
 
 const RECALL_MS = 3 * 60 * 1000;
@@ -253,7 +254,6 @@ export class ChatService {
       conversationId,
     );
     if (!row) throw new NotFoundException('消息不存在');
-    if (Number(row.recalled) === 1) throw new BadRequestException('消息已撤回');
     const removal = Number(row.removal) || 0;
     const next = String(row.sender_id) === userId ? (removal === 2 || removal === 3 ? 3 : 1) : removal === 1 || removal === 3 ? 3 : 2;
     this.database.run(`UPDATE messages SET removal = ? WHERE id = ?`, next, messageId);
@@ -323,6 +323,7 @@ export class ChatService {
     if (stored.size > SMALL_FILE) this.trimLargeFiles();
     const message = this.loadMessages(conversationId, senderId).find((item) => item.id === id);
     if (!message) throw new NotFoundException('消息没有保存');
+    if (draft.clientId) message.clientId = draft.clientId;
     return { message, deletedIds };
   }
 
@@ -514,6 +515,7 @@ export class ChatService {
       content: draft.content,
       createdAt: Date.now(),
       read: false,
+      clientId: draft.clientId,
     };
   }
 

@@ -62,7 +62,7 @@ export function loadArchive(userId: string, conversationId: string): ChatMessage
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isStoredMessage);
+    return parsed.filter(isStoredMessage).filter((item) => !item.pending);
   } catch {
     return [];
   }
@@ -71,7 +71,7 @@ export function loadArchive(userId: string, conversationId: string): ChatMessage
 export function saveArchive(userId: string, conversationId: string, messages: ChatMessage[]): void {
   if (!userId) return;
   const storage = storageKey(userId, conversationId);
-  let rows = messages.filter((item) => STORED_TYPES.has(item.type));
+  let rows = messages.filter((item) => STORED_TYPES.has(item.type) && !item.pending);
   while (rows.length > 0) {
     try {
       localStorage.setItem(storage, JSON.stringify(rows));
