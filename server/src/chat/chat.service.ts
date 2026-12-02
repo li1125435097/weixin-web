@@ -1,10 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { statSync } from 'fs';
 import { displayNameOf, FILE_QUOTA, IMAGE_QUOTA, isAdminUsername, TEXT_QUOTA, textUnits, VOICE_QUOTA } from '../common/admin';
 import { newId } from '../common/ids';
 import { DatabaseService } from '../db/database.service';
 import { ChatDraft } from '../messages/chat-policy';
 import { StoredUser } from '../users/users.types';
 import { UsersService } from '../users/users.service';
+import { MediaStore } from './media-store';
 
 export interface ChatMessage {
   id: string;
@@ -18,6 +20,7 @@ export interface ChatMessage {
   mime?: string;
   name?: string;
   read: boolean;
+  missing?: boolean;
 }
 
 export interface ConversationSummary {
@@ -62,7 +65,10 @@ export class ChatService {
   constructor(
     private readonly database: DatabaseService,
     private readonly users: UsersService,
-  ) {}
+    private readonly media: MediaStore,
+  ) {
+    this.relocateMedia();
+  }
 
   backfillAdmin(): void {
     const admin = this.users.findByUsername('lijinke');
@@ -199,28 +205,60 @@ export class ChatService {
   send(conversationId: string, senderId: string, draft: ChatDraft): { message: ChatMessage; deletedIds: string[] } {
     this.assertMember(conversationId, senderId);
     if (!draft.persist) return { message: this.ephemeral(conversationId, senderId, draft), deletedIds: [] };
+    const stored = this.keepMedia(draft);
     const now = Date.now();
     const id = newId('msg');
-    const deletedIds = this.database.tx(() => {
-      this.database.run(
-        `INSERT INTO messages (id, conversation_id, sender_id, type, content, created_at, duration_ms, mime, name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        conversationId,
-        senderId,
-        draft.type,
-        draft.content,
-        now,
-        draft.durationMs ?? null,
-        draft.mime ?? null,
-        draft.name ?? null,
-      );
-      this.database.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId);
-      return this.enforceQuota(senderId);
-    });
+    let deletedIds: string[] = [];
+    let removed: string[] = [];
+    try {
+      const quota = this.database.tx(() => {
+        this.database.run(
+          `INSERT INTO messages (id, conversation_id, sender_id, type, content, created_at, duration_ms, mime, name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          conversationId,
+          senderId,
+          draft.type,
+          stored.content,
+          now,
+          draft.durationMs ?? null,
+          draft.mime ?? null,
+          draft.name ?? null,
+        );
+        this.database.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId);
+        return this.enforceQuota(senderId);
+      });
+      deletedIds = quota.ids;
+      removed = quota.files;
+    } catch (error) {
+      if (stored.created) this.media.remove(stored.created);
+      throw error;
+    }
+    this.forget(removed);
     const message = this.loadMessages(conversationId, senderId).find((item) => item.id === id);
     if (!message) throw new NotFoundException('消息没有保存');
     return { message, deletedIds };
+  }
+
+  openMedia(userId: string, name: string): { absolute: string; mime: string; size: number; disposition: string } {
+    if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(name)) throw new NotFoundException('已删除');
+    const relative = `uploads/${name}`;
+    const row = this.database.get(
+      `SELECT conversation_id, mime, name, type FROM messages WHERE content = ? AND type IN ('image', 'file') LIMIT 1`,
+      relative,
+    );
+    if (!row) throw new NotFoundException('已删除');
+    this.assertMember(String(row.conversation_id), userId);
+    const absolute = this.media.absolute(relative);
+    if (!absolute || !this.media.exists(relative)) throw new NotFoundException('已删除');
+    let size = 0;
+    try {
+      size = statSync(absolute).size;
+    } catch {
+      throw new NotFoundException('已删除');
+    }
+    const downloadName = row.name ? String(row.name) : row.type === 'image' ? '图片' : '文件';
+    return { absolute, mime: safeMime(row.mime ? String(row.mime) : ''), size, disposition: contentDisposition(downloadName) };
   }
 
   friends(userId: string): { friends: FriendCard[]; incoming: FriendRequestCard[] } {
@@ -338,13 +376,17 @@ export class ChatService {
       this.database.run('DELETE FROM friendships WHERE user_id = ? OR friend_id = ?', tempId, tempId);
       this.database.run('DELETE FROM friend_requests WHERE from_id = ? OR to_id = ?', tempId, tempId);
     });
+    const removed: string[] = [];
     this.database.tx(() => {
-      this.enforceQuota(formalId);
+      removed.push(...this.enforceQuota(formalId).files);
     });
+    this.forget(removed);
   }
 
   purgeUser(userId: string): void {
+    const files: string[] = [];
     this.database.tx(() => {
+      files.push(...this.storedOf('sender_id = ?', userId));
       this.database.run('DELETE FROM messages WHERE sender_id = ?', userId);
       this.database.run('DELETE FROM members WHERE user_id = ?', userId);
       this.database.run('DELETE FROM friendships WHERE user_id = ? OR friend_id = ?', userId, userId);
@@ -354,6 +396,7 @@ export class ChatService {
         `DELETE FROM conversations WHERE id NOT IN (SELECT conversation_id FROM members)`,
       );
     });
+    this.forget(files);
   }
 
   sweepTemps(): string[] {
@@ -371,16 +414,21 @@ export class ChatService {
   }
 
   deleteConversation(conversationId: string): void {
+    const files: string[] = [];
     this.database.tx(() => {
+      files.push(...this.storedOf('conversation_id = ?', conversationId));
       this.database.run('DELETE FROM messages WHERE conversation_id = ?', conversationId);
       this.database.run('DELETE FROM members WHERE conversation_id = ?', conversationId);
       this.database.run('DELETE FROM conversations WHERE id = ?', conversationId);
     });
+    this.forget(files);
   }
 
   clearMessages(conversationId: string, userId: string): void {
     this.assertMember(conversationId, userId);
+    const files = this.storedOf('conversation_id = ?', conversationId);
     this.database.run('DELETE FROM messages WHERE conversation_id = ?', conversationId);
+    this.forget(files);
   }
 
   private ephemeral(conversationId: string, senderId: string, draft: ChatDraft): ChatMessage {
@@ -407,16 +455,27 @@ export class ChatService {
     return rows.map((row) => {
       const senderId = String(row.sender_id);
       const sender = this.users.findStored(senderId);
+      const type = messageType(row.type);
+      let content = String(row.content);
+      let missing = false;
+      if ((type === 'image' || type === 'file') && this.media.isStored(content)) {
+        if (this.media.exists(content)) content = `/api/media/${this.media.publicName(content)}`;
+        else {
+          content = '';
+          missing = true;
+        }
+      }
       const message: ChatMessage = {
         id: String(row.id),
         conversationId,
         senderId,
         senderName: sender ? displayNameOf(sender) : '对方',
-        type: messageType(row.type),
-        content: String(row.content),
+        type,
+        content,
         createdAt: Number(row.created_at),
         read: senderId === userId && peerRead >= Number(row.created_at),
       };
+      if (missing) message.missing = true;
       if (row.duration_ms != null) message.durationMs = Number(row.duration_ms);
       if (row.mime != null) message.mime = String(row.mime);
       if (row.name != null && String(row.name)) message.name = String(row.name);
@@ -481,10 +540,11 @@ export class ChatService {
     );
   }
 
-  private enforceQuota(senderId: string): string[] {
+  private enforceQuota(senderId: string): { ids: string[]; files: string[] } {
     const user = this.users.findStored(senderId);
-    if (!user || isAdminUsername(user.username)) return [];
-    const deleted: string[] = [];
+    if (!user || isAdminUsername(user.username)) return { ids: [], files: [] };
+    const ids: string[] = [];
+    const files: string[] = [];
     const texts = this.database.all(
       `SELECT id, content FROM messages WHERE sender_id = ? AND type = 'text' ORDER BY created_at ASC, id ASC`,
       senderId,
@@ -500,29 +560,77 @@ export class ChatService {
     for (const row of texts) {
       const id = String(row.id);
       if (keep.has(id)) continue;
+      const content = String(row.content || '');
       this.database.run('DELETE FROM messages WHERE id = ?', id);
-      deleted.push(id);
+      ids.push(id);
+      if (this.media.isStored(content)) files.push(content);
     }
-    deleted.push(...this.trimCount(senderId, 'voice', VOICE_QUOTA));
-    deleted.push(...this.trimCount(senderId, 'image', IMAGE_QUOTA));
-    deleted.push(...this.trimCount(senderId, 'file', FILE_QUOTA));
-    return deleted;
+    for (const type of ['voice', 'image', 'file'] as const) {
+      const quota = type === 'voice' ? VOICE_QUOTA : type === 'image' ? IMAGE_QUOTA : FILE_QUOTA;
+      const trimmed = this.trimCount(senderId, type, quota);
+      ids.push(...trimmed.ids);
+      files.push(...trimmed.files);
+    }
+    return { ids, files };
   }
 
-  private trimCount(senderId: string, type: 'voice' | 'image' | 'file', quota: number): string[] {
+  private trimCount(senderId: string, type: 'voice' | 'image' | 'file', quota: number): { ids: string[]; files: string[] } {
     const rows = this.database.all(
-      `SELECT id FROM messages WHERE sender_id = ? AND type = ? ORDER BY created_at ASC, id ASC`,
+      `SELECT id, content FROM messages WHERE sender_id = ? AND type = ? ORDER BY created_at ASC, id ASC`,
       senderId,
       type,
     );
-    const deleted: string[] = [];
+    const ids: string[] = [];
+    const files: string[] = [];
     const extra = rows.length - quota;
     for (let index = 0; index < extra; index += 1) {
       const id = String(rows[index].id);
+      const content = String(rows[index].content || '');
       this.database.run('DELETE FROM messages WHERE id = ?', id);
-      deleted.push(id);
+      ids.push(id);
+      if (this.media.isStored(content)) files.push(content);
     }
-    return deleted;
+    return { ids, files };
+  }
+
+  private relocateMedia(): void {
+    const rows = this.database.all(`SELECT id, type, content, mime, name FROM messages WHERE type IN ('image', 'file')`);
+    for (const row of rows) {
+      const content = String(row.content || '');
+      if (!content || this.media.isStored(content)) continue;
+      try {
+        const relative = this.writeMedia(row.type === 'file' ? 'file' : 'image', content, row.mime ? String(row.mime) : undefined, row.name ? String(row.name) : undefined);
+        if (!relative) continue;
+        this.database.run('UPDATE messages SET content = ? WHERE id = ? AND content = ?', relative, String(row.id), content);
+      } catch {
+        /* 单条旧消息搬不走时继续，仍按原来的内容显示 */
+      }
+    }
+  }
+
+  private keepMedia(draft: ChatDraft): { content: string; created: string } {
+    if (draft.type !== 'image' && draft.type !== 'file') return { content: draft.content, created: '' };
+    const relative = this.writeMedia(draft.type, draft.content, draft.mime, draft.name);
+    if (!relative) throw new BadRequestException(draft.type === 'image' ? '图片无效' : '文件无效');
+    return { content: relative, created: relative };
+  }
+
+  private writeMedia(type: 'image' | 'file', content: string, mime?: string, name?: string): string | null {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(content)) return null;
+    const bytes = Buffer.from(content, 'base64');
+    if (!bytes.length) return null;
+    return this.media.save(bytes, type === 'image' ? imageExt(mime) : fileExt(name));
+  }
+
+  private storedOf(where: string, ...params: Array<string | number>): string[] {
+    return this.database
+      .all(`SELECT content FROM messages WHERE ${where}`, ...params)
+      .map((row) => String(row.content || ''))
+      .filter((content) => this.media.isStored(content));
+  }
+
+  private forget(paths: string[]): void {
+    for (const item of paths) this.media.remove(item);
   }
 
   private hitFriend(userId: string): void {
@@ -537,6 +645,33 @@ export class ChatService {
 function messageType(value: unknown): 'text' | 'voice' | 'image' | 'file' {
   if (value === 'voice' || value === 'image' || value === 'file') return value;
   return 'text';
+}
+
+function imageExt(mime?: string): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/gif') return 'gif';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+function fileExt(name?: string): string {
+  const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+  if (!/^[a-z0-9]{1,8}$/.test(ext)) return 'bin';
+  if (ext === 'html' || ext === 'svg' || ext === 'js' || ext === 'mjs') return 'bin';
+  return ext;
+}
+
+function safeMime(mime: string): string {
+  const value = mime.split(';')[0].trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(value)) return 'application/octet-stream';
+  if (value === 'text/html' || value === 'image/svg+xml') return 'application/octet-stream';
+  return value;
+}
+
+function contentDisposition(filename: string): string {
+  const cleaned = filename.replace(/[\r\n"]/g, '').slice(0, 120) || '文件';
+  const ascii = cleaned.replace(/[^\x20-\x7e]/g, '_') || 'file';
+  return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(cleaned)}`;
 }
 
 function previewOf(last: Record<string, unknown> | undefined, hasPeer: boolean): string {

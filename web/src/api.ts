@@ -5,6 +5,10 @@ function withBase(path: string): string {
   return `${prefix}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
+export function apiUrl(path: string): string {
+  return withBase(path);
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');

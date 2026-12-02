@@ -504,13 +504,29 @@ input:focus, textarea:focus { outline: none; }
   border-radius: 6px;
   object-fit: cover;
   background: #ddd;
+  cursor: pointer;
+}
+
+button.wx-photo {
+  border: 0;
+  padding: 0;
+}
+
+.wx-gone {
+  display: grid;
+  place-items: center;
+  width: 120px;
+  height: 88px;
+  color: #888;
+  font-size: 14px;
 }
 
 .wx-file {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 160px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 180px;
   max-width: 100%;
   padding: 10px 12px;
   border: 0;
@@ -520,9 +536,40 @@ input:focus, textarea:focus { outline: none; }
   text-align: left;
 }
 
+.wx-file-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 6px;
+  background: #576b95;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.wx-file-mark[data-kind='pdf'],
+.wx-file-mark[data-kind='video'] { background: #e75e58; }
+.wx-file-mark[data-kind='doc'],
+.wx-file-mark[data-kind='audio'] { background: #1485ee; }
+.wx-file-mark[data-kind='xls'],
+.wx-file-mark[data-kind='image'] { background: #07c160; }
+.wx-file-mark[data-kind='ppt'] { background: #fa9d3b; }
+.wx-file-mark[data-kind='zip'] { background: #6467f0; }
+.wx-file-mark[data-kind='txt'] { background: #888; }
+
+.wx-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .wx-row.mine .wx-file { background: #95ec69; }
 
-.wx-file strong {
+.wx-file strong,
+.wx-file-meta strong {
   font-size: 15px;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -582,11 +629,170 @@ input:focus, textarea:focus { outline: none; }
 
 .wx-compose {
   display: flex;
+  flex-direction: column;
   gap: 8px;
-  align-items: flex-end;
   padding: 8px 10px;
   background: #f7f7f7;
   border-top: 1px solid #d9d9d9;
+}
+
+.wx-compose-bar {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  width: 100%;
+}
+
+.wx-pending {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.wx-pending-item {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.wx-pending-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wx-pending-item .wx-file-mark {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.wx-pending-x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 14px;
+  line-height: 18px;
+}
+
+.wx-drop {
+  position: absolute;
+  inset: 12px;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #07c160;
+  border-radius: 12px;
+  background: rgba(7, 193, 96, 0.12);
+  color: #07c160;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+.wx-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.88);
+}
+
+.wx-viewer-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: min(920px, calc(100% - 128px));
+  max-height: calc(100% - 120px);
+}
+
+.wx-viewer-stage img {
+  max-width: 100%;
+  max-height: calc(100vh - 140px);
+  object-fit: contain;
+}
+
+.wx-viewer-gone {
+  margin: 0;
+  color: #fff;
+  font-size: 18px;
+}
+
+.wx-viewer-file {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 80vw;
+  color: #fff;
+}
+
+.wx-viewer-file .wx-file-mark {
+  width: 72px;
+  height: 72px;
+  font-size: 16px;
+}
+
+.wx-viewer-file strong {
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.wx-viewer-close,
+.wx-viewer-nav,
+.wx-viewer-down {
+  position: absolute;
+  border: 0;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.wx-viewer-close {
+  top: 16px;
+  right: 16px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+}
+
+.wx-viewer-nav {
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  font-size: 28px;
+  line-height: 44px;
+  transform: translateY(-50%);
+}
+
+.wx-viewer-nav.prev { left: 16px; }
+.wx-viewer-nav.next { right: 16px; }
+
+.wx-viewer-down {
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 18px;
+}
+
+.wx-viewer-down:disabled {
+  opacity: 0.45;
 }
 
 .wx-compose.safe { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }

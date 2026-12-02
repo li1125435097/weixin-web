@@ -19,6 +19,7 @@ export interface ChatMessage {
   mime?: string;
   name?: string;
   read?: boolean;
+  missing?: boolean;
 }
 
 export interface ConversationSummary {

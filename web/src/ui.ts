@@ -24,6 +24,21 @@ export function messagePreview(message: { type: string; content: string; name?: 
   return message.content.replace(/[\r\n]+/g, ' ');
 }
 
+export function fileMark(name?: string, mime?: string): { kind: string; label: string } {
+  const ext = (name || '').toLowerCase().split('.').pop() || '';
+  const type = (mime || '').toLowerCase();
+  if (type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'].includes(ext)) return { kind: 'image', label: '图片' };
+  if (type === 'application/pdf' || ext === 'pdf') return { kind: 'pdf', label: 'PDF' };
+  if (type.includes('zip') || type.includes('compressed') || ['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return { kind: 'zip', label: '压缩' };
+  if (type.includes('word') || ['doc', 'docx'].includes(ext)) return { kind: 'doc', label: 'DOC' };
+  if (type.includes('sheet') || type.includes('excel') || ['xls', 'xlsx', 'csv'].includes(ext)) return { kind: 'xls', label: 'XLS' };
+  if (type.includes('presentation') || ['ppt', 'pptx'].includes(ext)) return { kind: 'ppt', label: 'PPT' };
+  if (type.startsWith('audio/') || ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'].includes(ext)) return { kind: 'audio', label: '音频' };
+  if (type.startsWith('video/') || ['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext)) return { kind: 'video', label: '视频' };
+  if (type.startsWith('text/') || ['txt', 'md', 'json', 'log'].includes(ext)) return { kind: 'txt', label: 'TXT' };
+  return { kind: 'file', label: '文件' };
+}
+
 export function formatStamp(value: number): string {
   if (!value) return '';
   const date = new Date(value);

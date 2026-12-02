@@ -11,7 +11,12 @@
         <button type="button" @click="router.push('/')">返回消息</button>
       </template>
     </section>
-    <section v-else class="wx-chat">
+    <section
+      v-else
+      class="wx-chat"
+      @dragover="onDragOver"
+      @drop="onDrop"
+    >
       <header class="wx-nav">
         <button class="wx-back" type="button" aria-label="返回" @click="leaveChat">
           <WxIcon name="back" />
@@ -57,16 +62,28 @@
                 <i :class="{ playing: playingId === message.id }"></i>
                 <span>{{ voiceSeconds(message) }}"</span>
               </button>
+              <button
+                v-else-if="message.type === 'image' && message.missing"
+                type="button"
+                class="wx-photo wx-gone"
+                @click="openPreview(message)"
+              >
+                已删除
+              </button>
               <img
                 v-else-if="message.type === 'image'"
                 class="wx-photo"
-                :src="binaryUrl(message)"
+                :src="mediaSrc(message)"
                 alt="图片"
+                @click="openPreview(message)"
                 @load="stickToBottom"
               />
-              <button v-else-if="message.type === 'file'" type="button" class="wx-file" @click="downloadFile(message)">
-                <strong>{{ message.name || '文件' }}</strong>
-                <small>点击下载</small>
+              <button v-else-if="message.type === 'file'" type="button" class="wx-file" @click="openPreview(message)">
+                <span class="wx-file-mark" :data-kind="fileMark(message.name, message.mime).kind">{{ fileMark(message.name, message.mime).label }}</span>
+                <span class="wx-file-meta">
+                  <strong>{{ message.missing ? '已删除' : message.name || '文件' }}</strong>
+                  <small>{{ message.missing ? '文件已删除' : '点击查看' }}</small>
+                </span>
               </button>
               <p v-else class="wx-bubble">{{ message.content }}</p>
               <button v-if="message.type === 'text'" type="button" class="wx-copy" @click="copyMessage(message)">复制</button>
@@ -75,7 +92,16 @@
           </div>
         </template>
       </div>
+      <div v-if="dragDepth" class="wx-drop">松开添加到输入框</div>
       <form class="wx-compose" :class="{ safe: !emojiOpen && !plusOpen }" @submit.prevent="send">
+        <div v-if="pending.length" class="wx-pending">
+          <div v-for="item in pending" :key="item.id" class="wx-pending-item" :title="item.name">
+            <img v-if="item.kind === 'image'" :src="item.url" alt="" />
+            <span v-else class="wx-file-mark" :data-kind="fileMark(item.name, item.mime).kind">{{ fileMark(item.name, item.mime).label }}</span>
+            <button type="button" class="wx-pending-x" aria-label="移除" @click="dropPending(item.id)">×</button>
+          </div>
+        </div>
+        <div class="wx-compose-bar">
         <button class="wx-icon-btn" type="button" :aria-label="voiceMode ? '键盘' : '语音'" @click="toggleVoice">
           <WxIcon :name="voiceMode ? 'keyboard' : 'mic'" />
         </button>
@@ -101,15 +127,17 @@
           placeholder=""
           @focus="emojiOpen = false; plusOpen = false"
           @keydown="onDraftKey"
+          @paste="onPaste"
           @input="fitDraft"
         />
         <button class="wx-icon-btn" type="button" aria-label="表情" @click="toggleEmoji">
           <WxIcon :name="emojiOpen ? 'keyboard' : 'emoji'" />
         </button>
-        <button v-if="draft.trim()" class="wx-send" type="submit">发送</button>
+        <button v-if="canSend" class="wx-send" type="submit">发送</button>
         <button v-else class="wx-icon-btn" type="button" aria-label="更多功能" @click="togglePlus">
           <WxIcon name="plus" />
         </button>
+        </div>
       </form>
       <EmojiPanel v-if="emojiOpen" @pick="insertEmoji" @backspace="backspace" />
       <div v-if="plusOpen" class="wx-plus">
@@ -122,8 +150,8 @@
           <span>文件</span>
         </button>
       </div>
-      <input ref="imageInput" class="wx-file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" @change="onImage" />
-      <input ref="fileInput" class="wx-file-input" type="file" @change="onFile" />
+      <input ref="imageInput" class="wx-file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple @change="onPick($event, 'image')" />
+      <input ref="fileInput" class="wx-file-input" type="file" multiple @change="onPick($event, 'file')" />
     </section>
 
     <div v-if="inCall" class="wx-call" :class="phase">
@@ -178,6 +206,20 @@
     <div v-if="holding" class="wx-record" :class="{ cancel: canceling }">
       <strong>{{ canceling ? '松开手指，取消发送' : '手指上滑，取消发送' }}</strong>
     </div>
+    <div v-if="previewItem" class="wx-viewer" @click.self="closePreview">
+      <button type="button" class="wx-viewer-close" @click="closePreview">关闭</button>
+      <button v-if="previewIndex > 0" type="button" class="wx-viewer-nav prev" aria-label="上一张" @click="stepPreview(-1)">‹</button>
+      <div class="wx-viewer-stage">
+        <p v-if="previewItem.missing" class="wx-viewer-gone">已删除</p>
+        <img v-else-if="previewItem.type === 'image'" :src="mediaSrc(previewItem)" alt="图片" />
+        <div v-else class="wx-viewer-file">
+          <span class="wx-file-mark" :data-kind="fileMark(previewItem.name, previewItem.mime).kind">{{ fileMark(previewItem.name, previewItem.mime).label }}</span>
+          <strong>{{ previewItem.name || '文件' }}</strong>
+        </div>
+      </div>
+      <button v-if="previewIndex < gallery.length - 1" type="button" class="wx-viewer-nav next" aria-label="下一张" @click="stepPreview(1)">›</button>
+      <button type="button" class="wx-viewer-down" :disabled="previewItem.missing" @click="downloadMessage(previewItem)">下载</button>
+    </div>
     <p v-if="toast" class="wx-toast">{{ toast }}</p>
 
     <div v-if="shareOpen || clearAsk" class="wx-mask" @click.self="closeSheets">
@@ -206,10 +248,10 @@ import EmojiPanel from '../components/EmojiPanel.vue';
 import SessionList from '../components/SessionList.vue';
 import WxFrame from '../components/WxFrame.vue';
 import WxIcon from '../components/WxIcon.vue';
-import { clearMessages } from '../api';
+import { apiUrl, clearMessages } from '../api';
 import { useCall, type DeviceState } from '../composables/useCall';
 import type { ChatMessage } from '../types';
-import { avatarColor, formatStamp, initial, messagePreview } from '../ui';
+import { avatarColor, fileMark, formatStamp, initial, messagePreview } from '../ui';
 
 const route = useRoute();
 const router = useRouter();
@@ -228,6 +270,10 @@ const plusOpen = ref(false);
 const pinBottom = ref(true);
 const imageInput = ref<HTMLInputElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
+const pending = ref<PendingMedia[]>([]);
+const dragDepth = ref(0);
+const previewId = ref('');
+const sending = ref(false);
 const clearing = ref(false);
 const holding = ref(false);
 const canceling = ref(false);
@@ -239,6 +285,7 @@ const audio = new Audio();
 const urls = new Map<string, string>();
 let clockTimer = 0;
 let maxTimer = 0;
+let dragTimer = 0;
 let recorder: MediaRecorder | null = null;
 let recordStream: MediaStream | null = null;
 let chunks: Blob[] = [];
@@ -308,6 +355,10 @@ const deviceLine = computed(() => {
   const parts = [devicePhrase('摄像头', camState.value), devicePhrase('麦克风', micState.value)].filter(Boolean);
   return parts.join(' · ');
 });
+const canSend = computed(() => Boolean(draft.value.trim() || pending.value.length));
+const gallery = computed(() => messages.value.filter((item) => item.type === 'image' || item.type === 'file'));
+const previewIndex = computed(() => gallery.value.findIndex((item) => item.id === previewId.value));
+const previewItem = computed(() => (previewIndex.value >= 0 ? gallery.value[previewIndex.value] : null));
 
 watch(draft, () => {
   void nextTick(fitDraft);
@@ -316,6 +367,9 @@ watch(draft, () => {
 watch(conversationId, () => {
   pinBottom.value = true;
   draft.value = '';
+  clearPending();
+  previewId.value = '';
+  dragDepth.value = 0;
   emojiOpen.value = false;
   plusOpen.value = false;
   menuOpen.value = false;
@@ -370,6 +424,7 @@ watch(hideReplaced, (hide) => {
 
 onMounted(() => {
   window.addEventListener('resize', onResize);
+  window.addEventListener('keydown', onPreviewKey);
   clockTimer = window.setInterval(() => {
     now.value = Date.now();
   }, 1000);
@@ -380,10 +435,13 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', onResize);
+  window.removeEventListener('keydown', onPreviewKey);
   window.clearInterval(clockTimer);
   window.clearTimeout(maxTimer);
+  window.clearTimeout(dragTimer);
   audio.pause();
   urls.forEach((url) => URL.revokeObjectURL(url));
+  clearPending();
   recordStream?.getTracks().forEach((track) => track.stop());
 });
 
@@ -506,47 +564,115 @@ function backspace(): void {
   draft.value = [...draft.value].slice(0, -1).join('');
 }
 
-async function onImage(event: Event): Promise<void> {
+function onPick(event: Event, force: 'image' | 'file'): void {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
+  const files = [...(input.files || [])];
   input.value = '';
   plusOpen.value = false;
-  if (!file) return;
-  try {
-    const payload = await prepareImage(file);
-    pinBottom.value = true;
-    await sendMedia({ type: 'image', content: payload.content, mime: payload.mime });
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '图片发送失败';
-  }
+  addIncoming(files, force);
 }
 
-async function onFile(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  plusOpen.value = false;
-  if (!file) return;
-  if (file.size > 750_000) {
-    error.value = '文件太大，请换一个小于 750KB 的文件';
-    return;
+function onPaste(event: ClipboardEvent): void {
+  const files = clipboardFiles(event);
+  if (!files.length) return;
+  event.preventDefault();
+  addIncoming(files);
+}
+
+function onDragOver(event: DragEvent): void {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  dragDepth.value = 1;
+  window.clearTimeout(dragTimer);
+  dragTimer = window.setTimeout(() => {
+    dragDepth.value = 0;
+  }, 120);
+}
+
+function onDrop(event: DragEvent): void {
+  event.preventDefault();
+  window.clearTimeout(dragTimer);
+  dragDepth.value = 0;
+  addIncoming([...(event.dataTransfer?.files || [])]);
+}
+
+function draggingFiles(event: DragEvent): boolean {
+  return [...(event.dataTransfer?.types || [])].includes('Files');
+}
+
+function clipboardFiles(event: ClipboardEvent): File[] {
+  const data = event.clipboardData;
+  if (!data) return [];
+  const listed = [...data.files];
+  if (listed.length) return listed;
+  const files: File[] = [];
+  for (const item of data.items) {
+    if (item.kind !== 'file') continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
   }
-  try {
-    const content = await blobToBase64(file);
-    if (content.length > 1_000_000) {
-      error.value = '文件太大';
-      return;
+  return files;
+}
+
+function addIncoming(files: File[], force?: 'image' | 'file'): void {
+  let skipped = '';
+  for (const file of files) {
+    const imageType = imageMime(file);
+    const asImage = force === 'file' ? false : force === 'image' || Boolean(imageType);
+    if (asImage && !imageType) {
+      skipped = '暂不支持这种图片';
+      continue;
     }
-    pinBottom.value = true;
-    await sendMedia({
-      type: 'file',
-      content,
-      mime: file.type || 'application/octet-stream',
-      name: file.name || '文件',
-    });
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '文件发送失败';
+    if (!asImage && file.size > 750_000) {
+      skipped = '文件太大，请换一个小于 750KB 的文件';
+      continue;
+    }
+    const mime = asImage ? imageType : file.type.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+    const ready = asImage ? asImageFile(file, mime) : file;
+    pending.value = [
+      ...pending.value,
+      {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        kind: asImage ? 'image' : 'file',
+        file: ready,
+        name: ready.name || (asImage ? '图片' : '文件'),
+        mime,
+        url: asImage ? URL.createObjectURL(ready) : '',
+      },
+    ];
   }
+  if (skipped) error.value = skipped;
+  emojiOpen.value = false;
+}
+
+function imageMime(file: File): string {
+  const mime = file.type.split(';')[0].trim().toLowerCase();
+  if (IMAGE_TYPES.has(mime)) return mime;
+  const ext = file.name.split('.').pop()?.toLowerCase();
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'webp') return 'image/webp';
+  return '';
+}
+
+function asImageFile(file: File, mime: string): File {
+  if ((file.type || '').split(';')[0].trim().toLowerCase() === mime) return file;
+  return new File([file], file.name || '图片', { type: mime });
+}
+
+function dropPending(id: string): void {
+  const item = pending.value.find((entry) => entry.id === id);
+  if (item?.url) URL.revokeObjectURL(item.url);
+  pending.value = pending.value.filter((entry) => entry.id !== id);
+}
+
+function clearPending(): void {
+  for (const item of pending.value) {
+    if (item.url) URL.revokeObjectURL(item.url);
+  }
+  pending.value = [];
 }
 
 async function prepareImage(file: File): Promise<{ content: string; mime: string }> {
@@ -596,12 +722,54 @@ function loadImage(file: File): Promise<HTMLImageElement> {
 }
 
 async function send(): Promise<void> {
+  if (sending.value) return;
+  const items = pending.value.slice();
   const text = draft.value;
+  if (!items.length && !text.trim()) return;
+  sending.value = true;
   pinBottom.value = true;
-  if (await sendChat(text)) {
-    draft.value = '';
-    void nextTick(fitDraft);
+  try {
+    for (const item of items) {
+      let ok = false;
+      try {
+        ok = await sendPending(item);
+      } catch (err) {
+        error.value = err instanceof Error ? err.message : '发送失败';
+        return;
+      }
+      if (!ok) return;
+      dropPending(item.id);
+    }
+    if (!text.trim()) return;
+    if (await sendChat(text)) {
+      draft.value = '';
+      void nextTick(fitDraft);
+    }
+  } finally {
+    sending.value = false;
   }
+}
+
+async function sendPending(item: PendingMedia): Promise<boolean> {
+  if (item.kind === 'image') {
+    const payload = await prepareImage(item.file);
+    return sendMedia({ type: 'image', content: payload.content, mime: payload.mime, name: item.name });
+  }
+  if (item.file.size > 750_000) {
+    error.value = '文件太大，请换一个小于 750KB 的文件';
+    return false;
+  }
+  const content = await blobToBase64(item.file);
+  if (content.length > 1_000_000) {
+    error.value = '文件太大';
+    return false;
+  }
+  return sendMedia({
+    type: 'file',
+    content,
+    mime: item.mime || 'application/octet-stream',
+    name: item.name || '文件',
+  });
 }
 
 async function copyText(text: string): Promise<void> {
@@ -678,6 +846,42 @@ function voiceWidth(message: ChatMessage): string {
   return `${Math.min(220, 72 + voiceSeconds(message) * 4)}px`;
 }
 
+function openPreview(message: ChatMessage): void {
+  if (message.type !== 'image' && message.type !== 'file') return;
+  previewId.value = message.id;
+}
+
+function closePreview(): void {
+  previewId.value = '';
+}
+
+function stepPreview(delta: number): void {
+  const next = gallery.value[previewIndex.value + delta];
+  if (next) previewId.value = next.id;
+}
+
+function onPreviewKey(event: KeyboardEvent): void {
+  if (!previewItem.value) return;
+  if (event.key === 'Escape') closePreview();
+  if (event.key === 'ArrowLeft') stepPreview(-1);
+  if (event.key === 'ArrowRight') stepPreview(1);
+}
+
+function mediaSrc(message: ChatMessage): string {
+  if (message.missing || !message.content) return '';
+  if (message.content.startsWith('/api/media/')) return apiUrl(message.content);
+  return binaryUrl(message);
+}
+
+function downloadName(message: ChatMessage): string {
+  if (message.name) return message.name;
+  if (message.type !== 'image') return '文件';
+  if (message.mime === 'image/png') return '图片.png';
+  if (message.mime === 'image/gif') return '图片.gif';
+  if (message.mime === 'image/webp') return '图片.webp';
+  return '图片.jpg';
+}
+
 function binaryUrl(message: ChatMessage): string {
   const cached = urls.get(message.id);
   if (cached) return cached;
@@ -694,11 +898,39 @@ function binaryUrl(message: ChatMessage): string {
   }
 }
 
-function downloadFile(message: ChatMessage): void {
+async function downloadMessage(message: ChatMessage): Promise<void> {
+  if (message.missing || !message.content) {
+    error.value = '已删除';
+    return;
+  }
+  const filename = downloadName(message);
+  if (message.content.startsWith('/api/media/')) {
+    const response = await fetch(apiUrl(message.content), { credentials: 'include' });
+    if (!response.ok) {
+      error.value = '已删除';
+      return;
+    }
+    saveBlob(await response.blob(), filename);
+    return;
+  }
+  const href = binaryUrl(message);
+  if (!href) {
+    error.value = '已删除';
+    return;
+  }
   const anchor = document.createElement('a');
-  anchor.href = binaryUrl(message);
-  anchor.download = message.name || '文件';
+  anchor.href = href;
+  anchor.download = filename;
   anchor.click();
+}
+
+function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function playVoice(message: ChatMessage): void {
@@ -795,6 +1027,17 @@ async function holdEnd(): Promise<void> {
   const content = await blobToBase64(blob);
   pinBottom.value = true;
   await sendVoice(content, Math.round(elapsed), blob.type || 'audio/webm');
+}
+
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+interface PendingMedia {
+  id: string;
+  kind: 'image' | 'file';
+  file: File;
+  name: string;
+  mime: string;
+  url: string;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
